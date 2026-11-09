@@ -9,6 +9,24 @@ from .models import PushSubscription
 logger = logging.getLogger(__name__)
 
 
+
+import random
+import time
+
+from requests.exceptions import ConnectionError, SSLError, Timeout
+
+
+def _send_with_retry(**kwargs):
+    for attempt in range(3):
+        try:
+            return webpush(**kwargs)
+        except (SSLError, ConnectionError, Timeout):
+            if attempt == 2:
+                raise
+            time.sleep((2 ** attempt) + random.uniform(0, 0.5))
+
+
+
 def send_push_to_user(user, notification):
     """Send a saved notification to all active subscriptions for a user."""
 
@@ -41,7 +59,7 @@ def send_push_to_user(user, notification):
 
     for subscription in subscriptions.iterator():
         try:
-            webpush(
+            _send_with_retry(
                 subscription_info={
                     "endpoint": subscription.endpoint,
                     "keys": {
@@ -53,6 +71,7 @@ def send_push_to_user(user, notification):
                 vapid_private_key=private_key,
                 vapid_claims={"sub": subject},
                 ttl=60 * 60 * 24,
+                timeout=10,
             )
             sent += 1
 

@@ -12,6 +12,20 @@ urlpatterns =[
     path('user/register/', views.CreateUser.as_view()),
     path('resend_status/', views.resend_status),
     path('userdetail/', views.userDetails),
+    path('updateuserdetail/', views.updateUserDetailsApi),
+
+    
+    # PASSWORD RESET
+    path(
+        'password/reset/',
+        views.request_password_reset,
+    ),
+    path(
+        'password/reset/confirm/',
+        views.confirm_password_reset,
+    ),
+
+
 
     # TOKEN API URL 
     path('token/', views.CustomTokenObtainPairView.as_view()),

@@ -168,17 +168,14 @@ def notify_customer_order_status(sender, instance, created, **kwargs):
         return
 
     old_status = getattr(instance, "_previous_order_status", None)
-
     if not old_status or old_status == instance.status:
         return
 
     status_data = ORDER_STATUS_MESSAGES.get(instance.status)
-
     if not status_data:
         return
 
     customer = instance.user
-
     if not customer:
         return
 

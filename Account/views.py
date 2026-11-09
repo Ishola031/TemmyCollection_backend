@@ -2,7 +2,7 @@ from django.shortcuts import render, redirect
 from .models import Account, EmailVerification, PendingSignup
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from .serializers import UserSerializer, AdminUserSerializer
+from .serializers import UserSerializer, AdminUserSerializer, UserInfoSerializer
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes, authentication_classes
 from django.contrib.auth.hashers import make_password, check_password
@@ -21,6 +21,20 @@ from django.contrib.auth.decorators import login_required
 from allauth.socialaccount.models import SocialAccount, SocialToken
 from django.http import HttpResponseRedirect
 
+
+
+from django.contrib.auth.tokens import PasswordResetTokenGenerator
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.utils.http import (
+    urlsafe_base64_encode,
+    urlsafe_base64_decode,
+)
+from django.utils.encoding import force_bytes, force_str
+from django.contrib.auth import get_user_model
+import logging
+
+
 # Create your views here.
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -32,6 +46,7 @@ def CheckEmail(request):
     except Account.DoesNotExist:
         return Response({ "unregistered":'email is not registered to an account yet'},status=404)
     return Response({"registered":'email found'},status=200)
+
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -421,6 +436,180 @@ def userDetails(request):
     user = request.user
     serializer = UserSerializer(user)
     return Response(serializer.data)
+
+
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def updateUserDetailsApi(request):
+    user = request.user
+    serializer = UserInfoSerializer(user, data={**request.data}, partial=True)
+    print(request.data)
+    if serializer.is_valid():
+        serializer.last_name = request.data.get('last_name')
+        serializer.save()
+        return Response(serializer.data)
+    return Response(serializer.errors)
+
+    
+    
+
+logger = logging.getLogger(__name__)
+
+password_reset_token_generator = PasswordResetTokenGenerator()
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def request_password_reset(request):
+    email = request.data.get("email", "").strip()
+
+    if not email:
+        return Response(
+            {"message": "Email address is required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Always return the same success message to prevent
+    # revealing whether an email belongs to an account.
+    response_data = {
+        "success": True,
+        "message": (
+            "If an account exists with this email, "
+            "password reset instructions will be sent."
+        ),
+    }
+
+    user = Account.objects.filter(
+        email__iexact=email,
+        is_active=True,
+        is_banned=False,
+    ).first()
+
+    if not user:
+        return Response(response_data, status=status.HTTP_200_OK)
+
+    try:
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+
+        token = password_reset_token_generator.make_token(user)
+
+        frontend_url = settings.FRONTEND_URL.rstrip("/")
+
+        reset_link = (
+            f"{frontend_url}/reset-password"
+            f"?uid={uid}&token={token}"
+        )
+
+        # Generate branded HTML email
+        html_content = render_to_string(
+            "email/password_reset.html",
+            {
+                "first_name": user.first_name or "Customer",
+                "reset_link": reset_link,
+            },
+        )
+
+        # Plain text fallback
+        text_content = (
+            f"Hello {user.first_name or 'Customer'},\n\n"
+            "We received a request to reset your password.\n\n"
+            f"Use this link to reset your password:\n{reset_link}\n\n"
+            "This link expires in 30 minutes.\n\n"
+            "If you didn't request this, ignore this email."
+        )
+
+        email_message = EmailMultiAlternatives(
+            subject="Reset Your TemmyCollection Password",
+            body=text_content,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[user.email],
+        )
+
+        email_message.attach_alternative(
+            html_content,
+            "text/html",
+        )
+
+        email_message.send(fail_silently=False)
+
+    except Exception:
+        logger.exception("Password reset email could not be sent.")
+
+    return Response(response_data, status=status.HTTP_200_OK)
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def confirm_password_reset(request):
+
+    uid = request.data.get("uid")
+    token = request.data.get("token")
+
+    new_password = request.data.get("new_password")
+    confirm_password = request.data.get("confirm_password")
+
+    if not all([uid, token, new_password, confirm_password]):
+        return Response(
+            {"message": "All fields are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if new_password != confirm_password:
+        return Response(
+            {"message": "Passwords do not match."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Decode user ID
+    try:
+        user_id = force_str(urlsafe_base64_decode(uid))
+
+        user = Account.objects.get(
+            pk=user_id,
+            is_active=True,
+            is_banned=False,
+        )
+
+    except (TypeError, ValueError, OverflowError, Account.DoesNotExist):
+        return Response(
+            {"message": "Invalid or expired password reset link."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Verify reset token
+    if not password_reset_token_generator.check_token(user, token):
+        return Response(
+            {"message": "Invalid or expired password reset link."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Validate password using Django validators
+    try:
+        validate_password(new_password, user=user)
+
+    except ValidationError as e:
+        return Response(
+            {
+                "message": "Please choose a stronger password.",
+                "errors": e.messages,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Update password
+    user.set_password(new_password)
+
+    user.save(update_fields=["password"])
+
+    return Response(
+        {
+            "success": True,
+            "message": "Your password has been reset successfully.",
+        },
+        status=status.HTTP_200_OK,
+    )
 
 
 

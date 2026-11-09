@@ -23,8 +23,15 @@ SECRET_KEY = env('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+# ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    # "http://localhost:3000/"
+    "localhost",
+    "127.0.0.1",
+    "purist-widow-plant.ngrok-free.dev",
+]
 
+# ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
 # Application definition
 
@@ -42,6 +49,7 @@ INSTALLED_APPS = [
     'Account',
     'admin_panel',
     'newsletter',
+    "page_routes",
     # 'notifications',
     "notifications.apps.NotificationsConfig",
     "django_filters",
@@ -299,7 +307,8 @@ EMAIL_HOST_USER = env('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL')
 
-FLUTTERWAVE_SECRET_KEY='FLWSECK_TEST-9e4517419bf700ba48ad2372d6e6c9b6-X'
+FLUTTERWAVE_SECRET_KEY=env('FLUTTERWAVE_SECRET_KEY')
+FLUTTERWAVE_WEBHOOK_SECRET = env("FLUTTERWAVE_WEBHOOK_SECRET", default="")
 
 BREVO_API_KEY = env("BREVO_API_KEY")
 BREVO_LIST_ID = env("BREVO_LIST_ID")
@@ -308,7 +317,7 @@ BREVO_SENDER_EMAIL = env("BREVO_SENDER_EMAIL", default="")
 BREVO_SENDER_NAME = env("BREVO_SENDER_NAME",default="TemmyCollection",)
 FRONTEND_URL = env("FRONTEND_URL",default="http://localhost:3000",)
 
-
+PASSWORD_RESET_TIMEOUT = 30 * 60
 
 # Keep your existing settings; add these variables separately.
 VAPID_PUBLIC_KEY = os.environ.get(

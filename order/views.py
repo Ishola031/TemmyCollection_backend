@@ -1,5 +1,5 @@
 from django.shortcuts import render
-from django.db import transaction
+from django.db import transaction, models
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from product.models import Product
@@ -17,6 +17,9 @@ from .tasks import release_unpaid_order_reservation
 from django.utils import timezone
 
 
+import hmac
+import logging
+logger = logging.getLogger(__name__)
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -69,6 +72,7 @@ def CartApi(request):
             
     serializer = CartSerializer(cart)
     return Response(serializer.data, status=status.HTTP_200_OK)
+
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -151,6 +155,7 @@ def add_to_cartApi(request):
         "quantity": cart_item.quantity,
     }, status=status.HTTP_200_OK)
 
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 @transaction.atomic
@@ -197,6 +202,7 @@ def RemoveCart(request):
             cartitem.delete()
             return Response({"delete": 'cart item deleted'})
 
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def CartCountApi(request):
@@ -220,7 +226,8 @@ def CartCountApi(request):
         return Response({'cart': serializer.data}, status=200)
     else:
         return Response({'message', 'No cart.'}, status=200)
-    
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def CheckoutViewApi(request):
@@ -233,12 +240,14 @@ def CheckoutViewApi(request):
         return Response({'success': True, 'order': serializer.data}, status=status.HTTP_200_OK)
     return Response({'Not Found': 'No order found'}, status=404)
 
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def StateViewApi(request):
     states = State.objects.all()
     serializer = StateSerializer(states, many=True)
     return Response(serializer.data, status=200)
+
 
 @api_view(['POST'])
 @transaction.atomic
@@ -279,351 +288,39 @@ def mergeCartApi(request):
 
 
 
-
-
-# @api_view(['POST'])
-# @permission_classes([IsAuthenticated])
-# def initiate_payment(request):
-#     user = request.user
-#     tx_ref = str(uuid.uuid4())
-    
-#     with transaction.atomic():
-#         # 1. Fetch active cart & pending order
-#         cart = Cart.objects.filter(user=user, is_active=True).order_by('-date_added').first()
-#         if not cart:
-#             return Response({"error": "No active cart found"}, status=status.HTTP_400_BAD_REQUEST)
-            
-#         order = user.orders.filter(Q(status='Pending') | Q(status='Cancelled')).first()
-#         if not order:
-#             return Response({"error": "No active order found"}, status=status.HTTP_400_BAD_REQUEST)
-
-#         cart_items = cart.cartitems.filter(is_active=True)
-#         if not cart_items.exists():
-#             return Response({"error": "Your cart is empty"}, status=status.HTTP_400_BAD_REQUEST)
-
-#         messages_list = []
-#         has_stock_issues = False
-
-#         # ==========================================
-#         # PASS 1: VALIDATE ALL ITEMS FIRST (NO DEDUCTIONS)
-#         # ==========================================
-#         for item in cart_items:
-#             has_variation = bool(item.variations)
-#             stock_pool = item.variations.stock if has_variation else item.product.stock
-
-#             if stock_pool <= 0:
-#                 messages_list.append({"message": f"{item.product.name} is completely out of stock."})
-#                 item.is_active = False
-#                 item.save()
-#                 has_stock_issues = True
-                
-#             elif item.quantity > stock_pool:
-#                 messages_list.append({
-#                     "message": f"{item.product.name} stock ({stock_pool}) is less than your requested quantity ({item.quantity}). Adjusted in your cart."
-#                 })
-#                 item.quantity = stock_pool
-#                 item.save()
-#                 has_stock_issues = True
-
-#         # If ANY item had stock issues, STOP HERE without deducting anything
-#         if has_stock_issues:
-#             return Response({
-#                 "error": "Some items in your cart had stock changes. Please review your cart before completing payment.",
-#                 "notifications": messages_list
-#             }, status=status.HTTP_400_BAD_REQUEST)
-
-
-#         # ==========================================
-#         # PASS 2: RESERVE STOCK & BUILD ORDER
-#         # ==========================================
-#         running_total = Decimal('0.00')
-
-#         for item in cart_items:
-#             has_variation = bool(item.variations)
-            
-#             # Row-level locking to prevent race conditions during concurrent checkouts
-#             if has_variation:
-#                 variation = type(item.variations).objects.select_for_update().get(pk=item.variations.pk)
-#                 price = variation.price
-#                 # Deduct variation stock
-#                 variation.stock -= item.quantity
-#                 variation.save()
-#             else:
-#                 product = type(item.product).objects.select_for_update().get(pk=item.product.pk)
-#                 price = product.price
-#                 # Deduct main product stock
-#                 product.stock -= item.quantity
-#                 product.save()
-
-#             # Calculate Price after discount
-#             discount = Decimal(item.product.discount or 0)
-#             final_price = price
-#             if discount > 0:
-#                 final_price = price * (Decimal('100') - discount) / Decimal('100')
-            
-#             running_total += final_price * item.quantity
-
-#             # Sync with OrderItem
-#             lookup_kwargs = {"order": order, "product": item.product}
-#             if has_variation:
-#                 lookup_kwargs["variation"] = item.variations
-
-#             OrderItem.objects.update_or_create(
-#                 **lookup_kwargs,
-#                 defaults={
-#                     "quantity": item.quantity,
-#                     "discount": discount,
-#                     "price": price
-#                 }
-#             )
-
-#         print('hii')
-#         if running_total <= 0:
-#             return Response({"error": "Invalid cart total."}, status=status.HTTP_400_BAD_REQUEST)
-#         print('hi')
-#         running_total += order.shipping_price
-#         order.sub_total = running_total
-#         order.status = 'Pending'
-#         order.save()
-
-#         currency = "NGN"
-#         redirect_url = f"{settings.BASE_URL}/payment-status"
-        
-#         # Create Payment Record
-#         payment_transaction, created = Payment.objects.update_or_create(
-#             ref=tx_ref,
-#             defaults={
-#                 "gateway": 'Flutterwave',
-#                 "amount": running_total,
-#                 "currency": currency,
-#                 "user": user,
-#                 "status": 'pending'
-#             }
-#         )
-#         order.payment = payment_transaction
-#         order.save()
-
-#     # Schedule background release task (Runs in 15 minutes if unpaid)
-#     transaction.on_commit(
-#         lambda: release_unpaid_order_reservation.apply_async(args=[order.order_number], countdown=30)
-#     )
-
-#     # 3. Flutterwave Integration
-#     flutterwave_payload = {
-#         "tx_ref": tx_ref,
-#         "amount": str(running_total),
-#         "currency": currency,
-#         "redirect_url": redirect_url,
-#         "customer": {
-#             "email": user.email,
-#             "name": f"{order.shipping_address.first_name} {order.shipping_address.last_name}" if getattr(order, 'shipping_address', None) else user.get_full_name(),
-#             "phonenumber": getattr(order.shipping_address, 'phone1', '') if getattr(order, 'shipping_address', None) else "",
-#         },
-#         "customizations": {
-#             "title": "TemmyCollection Payment"
-#         }
-#     }
-    
-#     headers = {
-#         "Authorization": f"Bearer {settings.FLUTTERWAVE_SECRET_KEY}",
-#         "Content-Type": "application/json"
-#     }
-    
-#     try:
-#         response = requests.post(
-#             'https://api.flutterwave.com/v3/payments',
-#             json=flutterwave_payload,
-#             headers=headers,
-#             timeout=30
-#         )
-#         return Response({
-#             "payment_gateway": response.json(),
-#             "notifications": messages_list
-#         }, status=status.HTTP_200_OK)
-
-#     except requests.exceptions.RequestException as e:
-#         return Response(
-#             {"error": "Payment initiation failed", "details": str(e)},
-#             status=status.HTTP_400_BAD_REQUEST
-#         )
-    
-# @api_view(['POST', 'GET'])
-# @permission_classes([IsAuthenticated])
-# def payment_callback(request):
-#     # Support both GET (redirect params) and POST body params
-#     status_param = request.GET.get('status') or request.data.get('status')
-#     tx_ref = request.GET.get('tx_ref') or request.data.get('tx_ref')
-#     transaction_id = request.GET.get('transaction_id') or request.data.get('transaction_id')
-#     user = request.user
-
-#     if not tx_ref:
-#         return Response({'error': 'Transaction reference missing'}, status=status.HTTP_400_BAD_REQUEST)
-
-#     # 1. SUCCESSFUL FLUTTERWAVE REDIRECT / CALLBACK
-#     if status_param == 'successful' and transaction_id:
-#         headers = {
-#             'Authorization': f"Bearer {settings.FLUTTERWAVE_SECRET_KEY}"
-#         }
-
-#         try:
-#             response = requests.get(
-#                 f"https://api.flutterwave.com/v3/transactions/{transaction_id}/verify",
-#                 headers=headers,
-#                 timeout=30
-#             )
-#             response_data = response.json()
-#         except requests.exceptions.RequestException as e:
-#             return Response(
-#                 {'message': 'Failed to reach Flutterwave API', 'error': str(e)},
-#                 status=status.HTTP_503_SERVICE_UNAVAILABLE
-#             )
-
-#         if response_data.get('status') == 'success':
-#             payment_data = response_data.get('data', {})
-#             paid_amount = Decimal(str(payment_data.get('amount', 0)))
-#             paid_currency = payment_data.get('currency')
-#             flw_status = payment_data.get('status')
-
-#             with transaction.atomic():
-#                 try:
-#                     # Row-level lock on Payment object
-#                     payment = Payment.objects.select_for_update().get(ref=tx_ref)
-#                 except Payment.DoesNotExist:
-#                     return Response({'error': 'Payment record not found'}, status=status.HTTP_404_NOT_FOUND)
-
-#                 # Check if already processed (Idempotency check)
-#                 if payment.status == 'successful':
-#                     return Response({
-#                         'message': 'Payment already verified!',
-#                         'subMessage': 'Your order has been confirmed.'
-#                     }, status=status.HTTP_200_OK)
-
-#                 # Validate amount, currency, and verification status using Decimal
-#                 if flw_status == 'successful' and paid_amount == Decimal(str(payment.amount)) and paid_currency == payment.currency:
-#                     # Mark Payment & Order as Completed
-#                     payment.status = 'successful'
-#                     payment.payment_method = payment_data.get('payment_type')
-#                     payment.gateway = 'Flutterwave'
-#                     payment.paid_at = payment_data.get('created_at')
-#                     payment.save()
-
-#                     order = payment.order
-#                     order.status = 'Successful'  # or 'Paid' / 'Completed'
-#                     order.save()
-
-#                     # Deactivate active user cart
-#                     cart = Cart.objects.filter(user=user, is_active=True).first()
-#                     if cart:
-#                         cart.is_active = False
-#                         cart.save()
-
-#                     # create_customer_activity(
-#                     #     user=order.user,
-#                     #     activity_type=CustomerActivity.ActivityType.PAYMENT_COMPLETED,
-#                     #     title='Payment completed',
-#                     #     description=f'Payment for order #{order.order_number} was successful.',
-#                     #     order=order
-#                     # )
-
-#                     return Response({
-#                         'message': 'Payment successful!',
-#                         'subMessage': 'You have successfully completed your purchase.'
-#                     }, status=status.HTTP_200_OK)
-#                 else:
-#                     # Amount/Currency mismatch fraud check -> release stock
-#                     _release_order_stock(payment.order)
-#                     payment.status = 'failed'
-#                     payment.save()
-#                     return Response({
-#                         'message': 'Payment verification failed due to data mismatch.',
-#                         'subMessage': 'Amount or currency did not match order details.'
-#                     }, status=status.HTTP_400_BAD_REQUEST)
-
-#     # 2. FAILED OR CANCELLED PAYMENT PATH -> RESTORE STOCK IMMEDIATELY
-#     with transaction.atomic():
-#         try:
-#             payment = Payment.objects.select_for_update().get(ref=tx_ref)
-#             if payment.status == 'pending':
-#                 _release_order_stock(payment.order)
-#                 payment.status = 'cancelled'
-#                 payment.save()
-#         except Payment.DoesNotExist:
-#             pass
-
-#     return Response({
-#         'message': 'Payment was not successful or was cancelled.',
-#         'subMessage': 'Your reserved stock has been returned.'
-#     }, status=status.HTTP_400_BAD_REQUEST)
-
-
-# def _release_order_stock(order):
-#     """Helper method to return reserved stock back to inventory."""
-#     if order and order.status == 'Pending':
-#         for item in order.orderitems.select_related('product', 'variation').all():
-#             if item.variation:
-#                 variation = type(item.variation).objects.select_for_update().get(pk=item.variation.pk)
-#                 variation.stock += item.quantity
-#                 variation.save()
-#             elif item.product:
-#                 product = type(item.product).objects.select_for_update().get(pk=item.product.pk)
-#                 product.stock += item.quantity
-#                 product.save()
-
-#         order.status = 'Cancelled'
-#         order.save()
-
-
-
-
-
-
-@api_view(['POST'])
+@api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def initiate_payment(request):
     user = request.user
-    tx_ref = str(uuid.uuid4())
+    messages_list = []
+
+    # These flags control whether we reserve stock and schedule
+    # a reservation-release task.
+    stock_reserved_now = False
 
     with transaction.atomic():
 
-        cart = (
-            Cart.objects
-            .filter(
-                user=user,
-                is_active=True
-            )
-            .order_by('-date_added')
-            .first()
-        )
-
-        if not cart:
-            return Response(
-                {
-                    "error": "No active cart found."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        # -----------------------------------------------------
+        # 1. FIND THE CUSTOMER'S PENDING ORDER
+        # -----------------------------------------------------
 
         order = (
             user.orders
-            .filter(
-                Q(status='Pending')
-            )
+            .filter(status="Pending")
             .select_for_update()
-            .order_by('-created_at')
+            .order_by("-created_at")
             .first()
         )
 
         if not order:
             return Response(
-                {
-                    "error": "No active order found."
-                },
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "No active order found."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # -------------------------------------------------
-        # DELIVERY VALIDATION
-        # -------------------------------------------------
+        # -----------------------------------------------------
+        # 2. VALIDATE DELIVERY METHOD
+        # -----------------------------------------------------
 
         if order.delivery_method == "delivery":
 
@@ -635,357 +332,430 @@ def initiate_payment(request):
                             "for home delivery."
                         )
                     },
-                    status=status.HTTP_400_BAD_REQUEST
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
         elif order.delivery_method == "pickup":
 
             if not order.pickup_station:
                 return Response(
-                    {
-                        "error": "Please select a pickup station."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
+                    {"error": "Please select a pickup station."},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
         else:
             return Response(
-                {
-                    "error": "Invalid delivery method."
-                },
-                status=status.HTTP_400_BAD_REQUEST
+                {"error": "Invalid delivery method."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # -------------------------------------------------
-        # CART
-        # -------------------------------------------------
+        # -----------------------------------------------------
+        # 3. CHECK WHETHER THIS ORDER ALREADY HAS ORDER ITEMS
+        # -----------------------------------------------------
 
-        cart_items = (
-            cart.cartitems
-            .filter(is_active=True)
-            .select_related(
-                'product',
-                'variations'
-            )
+        existing_order_items = list(
+            OrderItem.objects
+            .filter(order=order)
+            .select_related("product", "variation")
         )
 
-        if not cart_items.exists():
-            return Response(
-                {
-                    "error": "Your cart is empty."
-                },
-                status=status.HTTP_400_BAD_REQUEST
+        stock_already_reserved = bool(existing_order_items)
+
+        # -----------------------------------------------------
+        # 4. HANDLE FIRST ATTEMPT OR RETRY
+        # -----------------------------------------------------
+
+        if not stock_already_reserved:
+
+            # This is the first reservation attempt.
+            # We need an active cart.
+            cart = (
+                Cart.objects
+                .filter(user=user, is_active=True)
+                .order_by("-date_added")
+                .first()
             )
 
-        messages_list = []
-        has_stock_issues = False
+            if not cart:
+                return Response(
+                    {"error": "No active cart found."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-        # -------------------------------------------------
-        # PASS 1: CHECK STOCK
-        # -------------------------------------------------
-
-        for item in cart_items:
-
-            has_variation = bool(
-                item.variations
+            cart_items = list(
+                cart.cartitems
+                .filter(is_active=True)
+                .select_related("product", "variations")
             )
 
-            if has_variation:
-                stock_pool = item.variations.stock
-            else:
-                stock_pool = item.product.stock
-
-            if stock_pool <= 0:
-
-                messages_list.append(
-                    {
-                        "message": (
-                            f"{item.product.name} "
-                            "is completely out of stock."
-                        )
-                    }
+            if not cart_items:
+                return Response(
+                    {"error": "Your cart is empty."},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
-                item.is_active = False
+            # -------------------------------------------------
+            # 5. CHECK STOCK BEFORE RESERVING IT
+            # -------------------------------------------------
 
-                item.save(
-                    update_fields=["is_active"]
-                )
+            stock_issues = []
 
-                has_stock_issues = True
+            for item in cart_items:
 
-            elif item.quantity > stock_pool:
-
-                messages_list.append(
-                    {
-                        "message": (
-                            f"{item.product.name} stock "
-                            f"({stock_pool}) is less than your "
-                            f"requested quantity ({item.quantity}). "
-                            "Adjusted in your cart."
-                        )
-                    }
-                )
-
-                item.quantity = stock_pool
-
-                item.save(
-                    update_fields=["quantity"]
-                )
-
-                has_stock_issues = True
-
-        if has_stock_issues:
-            return Response(
-                {
-                    "error": (
-                        "Some items in your cart had stock "
-                        "changes. Please review your cart "
-                        "before completing payment."
-                    ),
-                    "notifications": messages_list
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # -------------------------------------------------
-        # PASS 2: RESERVE STOCK + BUILD ORDER ITEMS
-        # -------------------------------------------------
-
-        running_total = Decimal("0.00")
-
-        for item in cart_items:
-
-            has_variation = bool(
-                item.variations
-            )
-
-            if has_variation:
-
-                variation = (
-                    type(item.variations)
-                    .objects
-                    .select_for_update()
-                    .get(
-                        pk=item.variations.pk
+                if item.variations_id:
+                    stock_object = (
+                        Variation.objects
+                        .select_for_update()
+                        .filter(pk=item.variations_id)
+                        .first()
                     )
-                )
-
-                price = variation.price
-
-                variation.stock -= item.quantity
-
-                variation.save(
-                    update_fields=["stock"]
-                )
-
-            else:
-
-                product = (
-                    type(item.product)
-                    .objects
-                    .select_for_update()
-                    .get(
-                        pk=item.product.pk
+                else:
+                    stock_object = (
+                        Product.objects
+                        .select_for_update()
+                        .filter(pk=item.product_id)
+                        .first()
                     )
-                )
 
-                price = product.price
-
-                product.stock -= item.quantity
-
-                product.save(
-                    update_fields=["stock"]
-                )
-
-            # Product-level discount
-            product_discount = Decimal(
-                str(item.product.discount or 0)
-            )
-
-            final_price = price
-
-            if product_discount > 0:
-
-                final_price = (
-                    price
-                    * (
-                        Decimal("100")
-                        - product_discount
+                if not stock_object:
+                    stock_issues.append(
+                        {
+                            "message": (
+                                f"{item.product.name} is no longer "
+                                "available."
+                            )
+                        }
                     )
-                    / Decimal("100")
-                )
+                    continue
 
-            running_total += (
-                final_price *
-                item.quantity
-            )
+                available_stock = stock_object.stock
 
-            lookup_kwargs = {
-                "order": order,
-                "product": item.product,
-                "variation": (
-                    item.variations
-                    if has_variation
-                    else None
-                )
-            }
+                if available_stock <= 0:
 
-            OrderItem.objects.update_or_create(
-                **lookup_kwargs,
-                defaults={
-                    "quantity": item.quantity,
-                    "discount": product_discount,
-                    "price": price,
-                }
-            )
+                    item.is_active = False
+                    item.save(update_fields=["is_active"])
 
-        if running_total <= 0:
-            return Response(
-                {
-                    "error": "Invalid cart total."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+                    stock_issues.append(
+                        {
+                            "message": (
+                                f"{item.product.name} is "
+                                "completely out of stock."
+                            )
+                        }
+                    )
 
-        # -------------------------------------------------
-        # COUPON
-        # -------------------------------------------------
+                elif item.quantity > available_stock:
 
-        coupon = None
-        coupon_discount = Decimal("0.00")
+                    item.quantity = available_stock
+                    item.save(update_fields=["quantity"])
 
-        if order.coupon_id:
+                    stock_issues.append(
+                        {
+                            "message": (
+                                f"{item.product.name} stock has "
+                                f"changed to {available_stock}. "
+                                "Please review your cart."
+                            )
+                        }
+                    )
 
-            coupon = (
-                Coupon.objects
-                .select_for_update()
-                .get(
-                    pk=order.coupon_id
-                )
-            )
-
-            coupon, coupon_discount, coupon_error = (
-                validate_coupon(
-                    coupon.code,
-                    running_total
-                )
-            )
-
-            if coupon_error:
+            if stock_issues:
                 return Response(
                     {
-                        "error": coupon_error
+                        "error": (
+                            "Some items in your cart had stock "
+                            "changes. Please review your cart "
+                            "before completing payment."
+                        ),
+                        "notifications": stock_issues,
                     },
-                    status=status.HTTP_400_BAD_REQUEST
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # -------------------------------------------------
-        # SHIPPING
-        # -------------------------------------------------
+            # -------------------------------------------------
+            # 6. RESERVE STOCK AND CREATE ORDER ITEMS
+            # -------------------------------------------------
 
-        shipping_fee = Decimal(
-            str(order.shipping_price or 0)
-        )
+            running_total = Decimal("0.00")
 
-        # Coupon only applies to product subtotal.
-        total_amount = (
-            running_total
-            - coupon_discount
-            + shipping_fee
-        )
+            for item in cart_items:
 
-        if total_amount < 0:
-            total_amount = Decimal("0.00")
+                # Lock the stock record again before deducting.
+                # The transaction protects this reservation.
+                if item.variations_id:
 
-        # -------------------------------------------------
-        # UPDATE ORDER
-        # -------------------------------------------------
+                    variation = (
+                        Variation.objects
+                        .select_for_update()
+                        .get(pk=item.variations_id)
+                    )
 
-        order.sub_total = running_total
+                    if variation.stock < item.quantity:
+                        return Response(
+                            {
+                                "error": (
+                                    f"Insufficient stock for "
+                                    f"{item.product.name}."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
 
-        order.coupon_discount = (
-            coupon_discount
-        )
+                    price = Decimal(str(variation.price))
 
-        order.total_price = total_amount
+                    variation.stock -= item.quantity
+                    variation.save(update_fields=["stock"])
 
-        order.status = "Pending"
+                else:
 
-        order.save(
-            update_fields=[
-                "sub_total",
-                "coupon_discount",
-                "total_price",
-                "status",
-                "updated_at",
-            ]
-        )
+                    product = (
+                        Product.objects
+                        .select_for_update()
+                        .get(pk=item.product_id)
+                    )
 
-        # -------------------------------------------------
-        # CREATE PAYMENT
-        # -------------------------------------------------
+                    if product.stock < item.quantity:
+                        return Response(
+                            {
+                                "error": (
+                                    f"Insufficient stock for "
+                                    f"{item.product.name}."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+                    price = Decimal(str(product.price))
+
+                    product.stock -= item.quantity
+                    product.save(update_fields=["stock"])
+
+                # Product-level discount.
+                product_discount = Decimal(
+                    str(item.product.discount or 0)
+                )
+
+                final_price = price
+
+                if product_discount > 0:
+                    final_price = (
+                        price
+                        * (
+                            Decimal("100")
+                            - product_discount
+                        )
+                        / Decimal("100")
+                    )
+
+                running_total += final_price * item.quantity
+
+                # Save the reserved items against this order.
+                OrderItem.objects.update_or_create(
+                    order=order,
+                    product=item.product,
+                    variation=(
+                        item.variations
+                        if item.variations_id
+                        else None
+                    ),
+                    defaults={
+                        "quantity": item.quantity,
+                        "discount": product_discount,
+                        "price": price,
+                    },
+                )
+
+            if running_total <= 0:
+                return Response(
+                    {"error": "Invalid cart total."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # 7. APPLY COUPON ON FIRST ATTEMPT
+            # -------------------------------------------------
+
+            coupon_discount = Decimal("0.00")
+
+            if order.coupon_id:
+
+                coupon = (
+                    Coupon.objects
+                    .select_for_update()
+                    .get(pk=order.coupon_id)
+                )
+
+                coupon, coupon_discount, coupon_error = (
+                    validate_coupon(
+                        coupon.code,
+                        running_total,
+                    )
+                )
+
+                if coupon_error:
+                    return Response(
+                        {"error": coupon_error},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            # -------------------------------------------------
+            # 8. CALCULATE AND SAVE ORDER TOTALS
+            # -------------------------------------------------
+
+            shipping_fee = Decimal(
+                str(order.shipping_price or 0)
+            )
+
+            total_amount = (
+                running_total
+                - coupon_discount
+                + shipping_fee
+            )
+
+            if total_amount < 0:
+                total_amount = Decimal("0.00")
+
+            order.sub_total = running_total
+            order.coupon_discount = coupon_discount
+            order.total_price = total_amount
+            order.status = "Pending"
+
+            order.save(
+                update_fields=[
+                    "sub_total",
+                    "coupon_discount",
+                    "total_price",
+                    "status",
+                    "updated_at",
+                ]
+            )
+
+            stock_reserved_now = True
+
+        else:
+
+            # -------------------------------------------------
+            # 9. PAYMENT RETRY: DO NOT DEDUCT STOCK AGAIN
+            # -------------------------------------------------
+
+            # Reuse the saved order items and totals.
+            # Do not read cart quantities or reserve stock again.
+
+            running_total = Decimal(
+                str(order.sub_total or "0.00")
+            )
+
+            total_amount = Decimal(
+                str(order.total_price or "0.00")
+            )
+
+            if running_total <= 0 or total_amount <= 0:
+                return Response(
+                    {
+                        "error": (
+                            "The saved order total is invalid. "
+                            "Please contact support."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        # -----------------------------------------------------
+        # 10. REUSE THE EXISTING PAYMENT RECORD ON RETRY
+        # -----------------------------------------------------
 
         currency = "NGN"
 
-        redirect_url = (
-            f"{settings.BASE_URL}/payment-status"
+        if order.payment_id:
+
+            payment_transaction = (
+                Payment.objects
+                .select_for_update()
+                .get(pk=order.payment_id)
+            )
+
+            if payment_transaction.status == "successful":
+                return Response(
+                    {
+                        "error": (
+                            "This order already has a successful "
+                            "payment. Please check your order "
+                            "status before trying again."
+                        ),
+                        "order_number": str(order.order_number),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            # Keep the same payment reference on retry.
+            tx_ref = payment_transaction.ref
+
+            # Make sure the stored payment amount and currency
+            # match the order being retried.
+            payment_transaction.amount = total_amount
+            payment_transaction.currency = currency
+            payment_transaction.status = "pending"
+            payment_transaction.gateway = "Flutterwave"
+
+            payment_transaction.save(
+                update_fields=[
+                    "amount",
+                    "currency",
+                    "status",
+                    "gateway",
+                ]
+            )
+
+        else:
+
+            # Create a payment only if this order has no payment.
+            tx_ref = str(uuid.uuid4())
+
+            payment_transaction = Payment.objects.create(
+                ref=tx_ref,
+                gateway="Flutterwave",
+                amount=total_amount,
+                currency=currency,
+                user=user,
+                status="pending",
+            )
+
+            order.payment = payment_transaction
+            order.save(update_fields=["payment"])
+
+    # ---------------------------------------------------------
+    # 11. SCHEDULE STOCK RELEASE ONLY FOR A NEW RESERVATION
+    # ---------------------------------------------------------
+
+    if stock_reserved_now:
+        transaction.on_commit(
+            lambda: release_unpaid_order_reservation.apply_async(
+                args=[order.order_number],
+                countdown=900,
+            )
         )
 
-        payment_transaction = Payment.objects.create(
-            ref=tx_ref,
-            gateway="Flutterwave",
-            amount=total_amount,
-            currency=currency,
-            user=user,
-            status="pending",
-        )
-
-        order.payment = payment_transaction
-
-        order.save(
-            update_fields=["payment"]
-        )
-
-    # -----------------------------------------------------
-    # RELEASE RESERVED STOCK IF PAYMENT IS NOT COMPLETED
-    # -----------------------------------------------------
-
-    transaction.on_commit(
-        lambda: release_unpaid_order_reservation.apply_async(
-            args=[order.order_number],
-            countdown=900
-        )
-    )
-
-    # -----------------------------------------------------
-    # CUSTOMER INFORMATION
-    # -----------------------------------------------------
+    # ---------------------------------------------------------
+    # 12. CUSTOMER INFORMATION
+    # ---------------------------------------------------------
 
     if order.delivery_method == "delivery":
 
-        shipping_address = (
-            order.shipping_address
-        )
+        shipping_address = order.shipping_address
 
         customer_name = (
             f"{shipping_address.first_name} "
             f"{shipping_address.last_name}"
         )
 
-        customer_phone = (
-            shipping_address.phone1 or ""
-        )
+        customer_phone = shipping_address.phone1 or ""
 
     else:
 
-        pickup_station = (
-            order.pickup_station
-        )
+        pickup_station = order.pickup_station
 
         customer_name = (
-            f"{user.first_name} "
-            f"{user.last_name}"
+            f"{user.first_name} {user.last_name}"
         )
 
         if not customer_name.strip():
@@ -997,25 +767,21 @@ def initiate_payment(request):
             else ""
         )
 
-    # -----------------------------------------------------
-    # FLUTTERWAVE
-    # -----------------------------------------------------
+    redirect_url = f"{settings.BASE_URL}/payment-status"
 
     flutterwave_payload = {
         "tx_ref": tx_ref,
         "amount": str(total_amount),
         "currency": currency,
         "redirect_url": redirect_url,
-
         "customer": {
             "email": user.email,
             "name": customer_name,
             "phonenumber": customer_phone,
         },
-
         "customizations": {
-            "title": "TemmyCollection Payment"
-        }
+            "title": "TemmyCollection Payment",
+        },
     }
 
     headers = {
@@ -1026,73 +792,153 @@ def initiate_payment(request):
     }
 
     try:
+        logger.info(
+            "Initiating Flutterwave payment. "
+            "Order=%s Reference=%s Amount=%s Currency=%s",
+            order.order_number,
+            tx_ref,
+            total_amount,
+            currency,
+        )
 
         response = requests.post(
             "https://api.flutterwave.com/v3/payments",
             json=flutterwave_payload,
             headers=headers,
-            timeout=30,
+            timeout=(5, 20),
         )
 
-        response_data = response.json()
+        # Raise an exception for HTTP 4xx and 5xx responses.
+        response.raise_for_status()
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            logger.error(
+                "Flutterwave returned invalid JSON. "
+                "Reference=%s HTTPStatus=%s",
+                tx_ref,
+                response.status_code,
+            )
+
+            return Response(
+                {
+                    "error": "Invalid response from payment provider.",
+                    "message": (
+                        "Your order has been saved. "
+                        "Please check the payment status before retrying."
+                    ),
+                    "order_number": str(order.order_number),
+                    "reference": tx_ref,
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        # Flutterwave normally returns status="success" and
+        # data.link when payment initialization succeeds.
+        if (
+            response_data.get("status") != "success"
+            or not (response_data.get("data") or {}).get("link")
+        ):
+            logger.error(
+                "Flutterwave rejected payment initialization. "
+                "Reference=%s HTTPStatus=%s Response=%s",
+                tx_ref,
+                response.status_code,
+                response_data,
+            )
+
+            return Response(
+                {
+                    "error": "Flutterwave could not initialize payment.",
+                    "message": (
+                        "Please check the payment status before retrying."
+                    ),
+                    "reference": tx_ref,
+                    "order_number": str(order.order_number),
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        logger.info(
+            "Flutterwave payment initialized successfully. "
+            "Order=%s Reference=%s",
+            order.order_number,
+            tx_ref,
+        )
 
         return Response(
             {
                 "payment_gateway": response_data,
-
                 "notifications": messages_list,
-
                 "order": {
-                    "order_number": str(
-                        order.order_number
-                    ),
-
-                    "delivery_method": (
-                        order.delivery_method
-                    ),
-
-                    "sub_total": str(
-                        order.sub_total
-                    ),
-
+                    "order_number": str(order.order_number),
+                    "delivery_method": order.delivery_method,
+                    "sub_total": str(order.sub_total),
                     "coupon_code": (
                         order.coupon.code
                         if order.coupon
                         else None
                     ),
-
                     "coupon_discount": str(
                         order.coupon_discount
                     ),
-
                     "shipping_price": str(
                         order.shipping_price
                     ),
-
-                    "total_price": str(
-                        order.total_price
-                    ),
-                }
+                    "total_price": str(order.total_price),
+                },
             },
-            status=status.HTTP_200_OK
+            status=status.HTTP_200_OK,
         )
 
-    except requests.exceptions.RequestException as e:
+    except requests.exceptions.Timeout:
+        logger.exception(
+            "Flutterwave request timed out. "
+            "Order=%s Reference=%s",
+            order.order_number,
+            tx_ref,
+        )
 
         return Response(
             {
-                "error": "Payment initiation failed.",
-                "details": str(e)
+                "error": "Payment provider timed out.",
+                "message": (
+                    "We could not confirm whether payment initialization "
+                    "completed. Check your payment status before retrying."
+                ),
+                "order_number": str(order.order_number),
+                "reference": tx_ref,
             },
-            status=status.HTTP_400_BAD_REQUEST
+            status=status.HTTP_504_GATEWAY_TIMEOUT,
         )
 
+    except requests.exceptions.RequestException:
+        logger.exception(
+            "Flutterwave connection failed. "
+            "Order=%s Reference=%s",
+            order.order_number,
+            tx_ref,
+        )
+
+        return Response(
+            {
+                "error": "Could not connect to the payment provider.",
+                "message": (
+                    "Your order and payment reference have been saved. "
+                    "The payment provider may have received the request. "
+                    "Check the transaction status before retrying."
+                ),
+                "order_number": str(order.order_number),
+                "reference": tx_ref,
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
 
 
 @api_view(['POST', 'GET'])
 @permission_classes([IsAuthenticated])
 def payment_callback(request):
-
     status_param = (
         request.GET.get("status")
         or request.data.get("status")
@@ -1138,6 +984,7 @@ def payment_callback(request):
                 ),
                 headers=headers,
                 timeout=30,
+                # timeout=(5, 10),
             )
 
             response_data = response.json()
@@ -1435,100 +1282,411 @@ def payment_callback(request):
 
 def _release_order_stock(order):
     """
-    Return reserved stock back to inventory.
+    Release reserved stock for an unpaid order.
 
-    Works for both normal products and variations.
+    Safety measures:
+    1. Locks the payment and order to reduce race conditions.
+    2. Does nothing if the payment is already successful.
+    3. Releases stock only while the order is Pending.
+    4. Marks the order Cancelled in the same database transaction.
+    5. Prevents repeated calls from restoring stock more than once.
     """
 
-    if not order:
-        return
+    try:
+        with transaction.atomic():
 
-    # ==========================================
-    # ONLY RELEASE PENDING ORDERS
-    # ==========================================
-    if order.status != "Pending":
-        return
+            # Lock the payment first to coordinate with payment processing.
+            payment = None
 
-    # ==========================================
-    # LOCK ORDER
-    # ==========================================
-    order = (
-        Order.objects
-        .select_for_update()
-        .get(pk=order.pk)
+            if order.payment_id:
+                payment = (
+                    Payment.objects
+                    .select_for_update()
+                    .filter(pk=order.payment_id)
+                    .first()
+                )
+
+            # Reload and lock the latest order state.
+            locked_order = (
+                Order.objects
+                .select_for_update()
+                .get(pk=order.pk)
+            )
+
+            # Never release stock for a confirmed successful payment.
+            if payment and payment.status == "successful":
+                logger.warning(
+                    "Stock release skipped: payment is successful. "
+                    "Order=%s, Payment=%s",
+                    locked_order.order_number,
+                    payment.ref,
+                )
+                return False
+
+            # Only release stock for orders awaiting payment.
+            # Cancelled orders must never release stock a second time.
+            if locked_order.status != "Pending":
+                logger.info(
+                    "Stock release skipped: order is not Pending. "
+                    "Order=%s, Status=%s",
+                    locked_order.order_number,
+                    locked_order.status,
+                )
+                return False
+
+            items = OrderItem.objects.filter(order=locked_order)
+
+            for item in items:
+
+                # Restore variation stock when the item uses a variation.
+                if item.variation_id:
+                    variation_model = type(item.variation)
+
+                    updated = (
+                        variation_model.objects
+                        .filter(pk=item.variation_id)
+                        .update(
+                            stock=models.F("stock") + item.quantity
+                        )
+                    )
+
+                    if not updated:
+                        raise ValueError(
+                            f"Variation {item.variation_id} "
+                            f"was not found for order "
+                            f"{locked_order.order_number}"
+                        )
+
+                # Otherwise, restore the main product stock.
+                elif item.product_id:
+                    product_model = type(item.product)
+
+                    updated = (
+                        product_model.objects
+                        .filter(pk=item.product_id)
+                        .update(
+                            stock=models.F("stock") + item.quantity
+                        )
+                    )
+
+                    if not updated:
+                        raise ValueError(
+                            f"Product {item.product_id} "
+                            f"was not found for order "
+                            f"{locked_order.order_number}"
+                        )
+
+            # Mark the order Cancelled within the same transaction.
+            # If restoring stock fails, the transaction rolls back.
+            locked_order.status = "Cancelled"
+            locked_order.save(update_fields=["status"])
+
+            logger.info(
+                "Stock successfully released. Order=%s",
+                locked_order.order_number,
+            )
+
+            return True
+
+    except Exception:
+        logger.exception(
+            "Failed to release stock for order %s",
+            getattr(order, "order_number", order.pk),
+        )
+        raise
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def flutterwave_webhook(request):
+    """
+    Receive Flutterwave webhook notifications.
+
+    Security:
+    1. Validate the webhook secret hash.
+    2. Verify the transaction directly with Flutterwave.
+    3. Validate transaction reference, status, amount and currency.
+    4. Update payment and order atomically.
+    5. Handle duplicate notifications safely.
+    """
+
+    webhook_secret = getattr(
+        settings,
+        "FLUTTERWAVE_WEBHOOK_SECRET",
+        "",
     )
 
-    # ==========================================
-    # DOUBLE CHECK
-    # ==========================================
-    if order.status != "Pending":
-        return
+    # Never accept webhook requests without a configured secret.
+    if not webhook_secret:
+        logger.error(
+            "Flutterwave webhook rejected: secret hash is not configured."
+        )
+        return Response(
+            {"error": "Webhook is not configured."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
-    # ==========================================
-    # RESTORE STOCK
-    # ==========================================
-    for item in (
-        order.orderitems
-        .select_related("product", "variation")
-        .all()
+    # Flutterwave v3 uses the verif-hash header for secret-hash
+    # validation. This must match the value configured in the dashboard.
+    received_hash = request.headers.get("verif-hash", "")
+
+    if not received_hash or not hmac.compare_digest(
+        received_hash,
+        webhook_secret,
     ):
+        logger.warning("Invalid Flutterwave webhook secret hash.")
 
-        # ==========================================
-        # VARIATION
-        # ==========================================
-        if item.variation:
+        return Response(
+            {"error": "Invalid webhook signature."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
 
-            variation = (
-                type(item.variation)
-                .objects
+    payload = request.data
+    event = payload.get("event")
+    event_data = payload.get("data") or {}
+
+    # Ignore events unrelated to completed charges.
+    if event != "charge.completed":
+        return Response(
+            {"message": "Event ignored."},
+            status=status.HTTP_200_OK,
+        )
+
+    transaction_id = event_data.get("id")
+    tx_ref = event_data.get("tx_ref")
+
+    if not transaction_id or not tx_ref:
+        return Response(
+            {"error": "Missing transaction ID or reference."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Always verify the transaction independently with Flutterwave.
+    headers = {
+        "Authorization": (
+            f"Bearer {settings.FLUTTERWAVE_SECRET_KEY}"
+        ),
+        "Content-Type": "application/json",
+    }
+    import time
+
+    started_at = time.monotonic()
+
+    try:
+        response = requests.get(
+            (
+                "https://api.flutterwave.com/v3/transactions/"
+                f"{transaction_id}/verify"
+            ),
+            headers=headers,
+            # timeout=30,
+            timeout=(5,10),
+        )
+        logger.info(
+            "Flutterwave verification request completed in %.2f seconds.",
+            time.monotonic() - started_at,
+        )
+
+        response.raise_for_status()
+        verification = response.json()
+
+    except requests.exceptions.RequestException:
+        logger.exception(
+            "Could not verify Flutterwave transaction %s.",
+            transaction_id,
+        )
+
+        # A temporary API failure should not cause the payment
+        # to be marked failed or the stock to be released.
+        return Response(
+            {"error": "Payment verification temporarily unavailable."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if verification.get("status") != "success":
+        logger.error(
+            "Flutterwave verification unsuccessful for reference %s.",
+            tx_ref,
+        )
+
+        return Response(
+            {"error": "Transaction verification unsuccessful."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    verified_data = verification.get("data") or {}
+
+    # Confirm the verified transaction belongs to this reference.
+    if str(verified_data.get("tx_ref", "")) != str(tx_ref):
+        logger.error(
+            "Transaction reference mismatch for Flutterwave transaction %s.",
+            transaction_id,
+        )
+
+        return Response(
+            {"error": "Transaction reference mismatch."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Only accept an actually successful transaction.
+    if verified_data.get("status") != "successful":
+        return Response(
+            {"message": "Transaction is not successful."},
+            status=status.HTTP_200_OK,
+        )
+
+    try:
+        paid_amount = Decimal(str(verified_data.get("amount", "0")))
+    except Exception:
+        return Response(
+            {"error": "Invalid transaction amount."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    paid_currency = verified_data.get("currency")
+    with transaction.atomic():
+        try:
+            payment = (
+                Payment.objects
                 .select_for_update()
-                .get(pk=item.variation.pk)
+                .select_related("order", "user")
+                .get(ref=tx_ref)
+            )
+        except Payment.DoesNotExist:
+            logger.error(
+                "No local payment found for reference %s.",
+                tx_ref,
             )
 
-            variation.stock += item.quantity
-
-            variation.save(
-                update_fields=["stock"]
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
             )
 
-        # ==========================================
-        # NORMAL PRODUCT
-        # ==========================================
-        elif item.product:
+        # Repeated webhook notifications must not update the
+        # coupon count or other payment-related records again.
+        if payment.status == "successful":
+            return Response(
+                {"message": "Payment already verified."},
+                status=status.HTTP_200_OK,
+            )
 
-            product = (
-                type(item.product)
-                .objects
+        order = payment.order
+
+        # Check amount and currency against the locally created payment.
+        if (
+            paid_amount != Decimal(str(payment.amount))
+            or paid_currency != payment.currency
+        ):
+            logger.error(
+                "Amount/currency mismatch for payment %s. "
+                "Expected %s %s; received %s %s.",
+                tx_ref,
+                payment.amount,
+                payment.currency,
+                paid_amount,
+                paid_currency,
+            )
+
+            # Do not release stock automatically based on a mismatch.
+            # This needs investigation before changing inventory.
+            return Response(
+                {"error": "Payment amount or currency mismatch."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # A cancelled order needs special handling because its stock
+        # may already have been released by the reservation task.
+        # Do not silently turn it into a normal successful order.
+        if order.status == "Cancelled":
+            logger.critical(
+                "Successful Flutterwave payment %s belongs to "
+                "cancelled order %s. Manual reconciliation required.",
+                tx_ref,
+                order.order_number,
+            )
+
+            return Response(
+                {
+                    "error": (
+                        "Payment requires reconciliation because "
+                        "the order is already cancelled."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        if order.status != "Pending":
+            logger.warning(
+                "Payment %s received for order %s in status %s.",
+                tx_ref,
+                order.order_number,
+                order.status,
+            )
+
+            return Response(
+                {"message": "Order requires reconciliation."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # Record the successful payment.
+        payment.status = "successful"
+        payment.payment_method = (
+            verified_data.get("payment_type") or ""
+        )
+        payment.gateway = "Flutterwave"
+        payment.paid_at = timezone.now()
+
+        payment.save(
+            update_fields=[
+                "status",
+                "payment_method",
+                "gateway",
+                "paid_at",
+            ]
+        )
+
+        # Complete the order.
+        order.status = "Successful"
+
+        order.save(
+            update_fields=[
+                "status",
+                "updated_at",
+            ]
+        )
+
+        # Count coupon usage only once, after successful payment.
+        if order.coupon_id:
+            coupon = (
+                Coupon.objects
                 .select_for_update()
-                .get(pk=item.product.pk)
+                .get(pk=order.coupon_id)
             )
 
-            product.stock += item.quantity
+            coupon.used_count += 1
+            coupon.save(update_fields=["used_count"])
 
-            product.save(
-                update_fields=["stock"]
-            )
+        # Close the customer's active cart.
+        Cart.objects.filter(
+            user_id=payment.user_id,
+            is_active=True,
+        ).update(is_active=False)
 
-    # ==========================================
-    # CANCEL ORDER
-    # ==========================================
-    order.payment.status = 'failed'
-
-    order.save(
-        update_fields=[
-            "status",
-            "updated_at"
-        ]
-    )
-    order.payment.save(
-        update_fields=[
-            "status"
-            # "updated_at"
-        ]
+    logger.info(
+        "Flutterwave payment %s verified successfully for order %s.",
+        tx_ref,
+        order.order_number,
     )
 
-
-
+    return Response(
+        {
+            "message": "Payment verified successfully.",
+            "order_number": str(order.order_number),
+            "status": "Successful",
+        },
+        status=status.HTTP_200_OK,
+    )
 
 
 @api_view(['GET'])
@@ -1952,43 +2110,28 @@ def CreatecheckoutApi(request):
         # =================================================
 
         if order:
-
             order.delivery_method = delivery_method
-
             if delivery_method == 'delivery':
-
                 order.shipping_address = (
                     shipping_address_obj
                 )
-
                 order.pickup_station = None
-
             else:
-
                 order.shipping_address = None
-
                 order.pickup_station = (
                     pickup_station_obj
                 )
 
             order.shipping_price = shipping_price
-
             order.sub_total = running_total
-
             order.coupon = coupon
-
             order.coupon_discount = (
                 coupon_discount
             )
-
             order.total_price = total_price
-
             order.status = 'Pending'
-
             order.order_note = order_note
-
             order.save()
-
             status_code = status.HTTP_200_OK
 
         # =================================================

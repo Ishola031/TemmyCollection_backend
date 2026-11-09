@@ -6,7 +6,8 @@ from .views import (admin_login,admin_logout,admin_me,admin_auth_check,admin_act
     AdminProductCreateView, AdminCouponListView, AdminCouponDetailView, AdminCouponStatsView, AdminReviewListView, AdminReviewStatsView, AdminReviewDetailView,
     AdminNewsletterSubscriberListView,AdminNewsletterCampaignListCreateView, AdminNewsletterCampaignDetailView, AdminNewsletterCampaignSendView,
     AdminNewsletterCampaignRecipientsView, AdminNewsletterTemplateDetailView,AdminNewsletterTemplateListCreateView,AdminNewsletterStatsView, AdminCategoryDetailView, AdminCategoryListCreateView,
-    AdminCategoryStatsView, AdminCategoryToggleActiveView, AdminCategoryProductsView, AdminStoreSettingsView
+    AdminCategoryStatsView, AdminCategoryToggleActiveView, AdminCategoryProductsView, AdminStoreSettingsView, AdminCollectionListCreateView, AdminCollectionDetailView, AdminCollectionProductsView,
+    CollectionListCreateView, BrandListCreateView, BrandDetailView, CollectionDetailView, ColorListCreateView, ColorDetailView, SizeListCreateView, SizeDetailView, TagDetailView, TagListCreateView, CategoryAttributeListCreateView, CategoryAttributeDetailView, AttributeOptionListCreateView, AttributeOptionDetailView
 )
 
 
@@ -86,6 +87,47 @@ urlpatterns = [
 
     # SETTINGS
     path("settings/", AdminStoreSettingsView.as_view(), name="admin-store-settings",),
+
+    # 
+    path(
+        "collections/",
+        AdminCollectionListCreateView.as_view(),
+        name="admin-collections",
+    ),
+    path(
+        "collections/<int:pk>/",
+        AdminCollectionDetailView.as_view(),
+        name="admin-collection-detail",
+    ),
+    path(
+        "collections/<int:pk>/products/",
+        AdminCollectionProductsView.as_view(),
+        name="admin-collection-products",
+    ),
+
+
+
+
+    path("collections/", CollectionListCreateView.as_view()),
+    path("collections/<int:pk>/", CollectionDetailView.as_view()),
+
+    path("brands/", BrandListCreateView.as_view()),
+    path("brands/<int:pk>/", BrandDetailView.as_view()),
+
+    path("colors/", ColorListCreateView.as_view()),
+    path("colors/<int:pk>/", ColorDetailView.as_view()),
+
+    path("sizes/", SizeListCreateView.as_view()),
+    path("sizes/<int:pk>/", SizeDetailView.as_view()),
+
+    path("tags/", TagListCreateView.as_view()),
+    path("tags/<int:pk>/", TagDetailView.as_view()),
+
+    path("attributes/", CategoryAttributeListCreateView.as_view()),
+    path("attributes/<int:pk>/", CategoryAttributeDetailView.as_view()),
+
+    path("attribute-options/", AttributeOptionListCreateView.as_view()),
+    path("attribute-options/<int:pk>/", AttributeOptionDetailView.as_view()),
 ]
 
 

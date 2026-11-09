@@ -128,9 +128,7 @@ class ProductSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
-    is_Liked = serializers.BooleanField(
-        read_only=True
-    )
+    is_Liked = serializers.SerializerMethodField()
 
     specs = ProductSpecificationSerializer(
         many=True,
@@ -170,16 +168,81 @@ class ProductSerializer(serializers.ModelSerializer):
             return obj.image.url
 
         return None
+    
+    def get_is_Liked(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return False
+        return ProductLike.objects.filter(user=request.user, product=obj).exists()
+
+
+# class ProductSerializer(serializers.ModelSerializer):
+#     variations = VariationSerializer(
+#         many=True,
+#         read_only=True
+#     )
+
+#     images = ProductImageSerializer(
+#         many=True,
+#         read_only=True
+#     )
+
+#     category = CategoryMiniSerializer(
+#         read_only=True
+#     )
+
+#     is_Liked = serializers.BooleanField(
+#         read_only=True
+#     )
+
+#     specs = ProductSpecificationSerializer(
+#         many=True,
+#         read_only=True
+#     )
+
+#     image = serializers.SerializerMethodField()
+
+#     total_sold = serializers.IntegerField(
+#         read_only=True
+#     )
+
+#     class Meta:
+#         model = Product
+
+#         fields = (
+#             "id",
+#             "name",
+#             "slug",
+#             "description",
+#             "is_Liked",
+#             "image",
+#             "images",
+#             "variations",
+#             "specs",
+#             "price",
+#             "stock",
+#             "discount",
+#             "is_available",
+#             "category",
+#             "created_at",
+#             "total_sold",
+#         )
+
+#     def get_image(self, obj):
+#         if obj.image:
+#             return obj.image.url
+
+#         return None
 
 
 
 
 class CollectionSerializer(serializers.ModelSerializer):
     product = ProductSerializer(many=True, read_only=True)
-
+    category= CategoryChildSerializer()
     class Meta:
         model = Collection
-        fields = ("id", "name", "slug", "product", "created_at")
+        fields = ("id", "name", "slug", 'category',"product", "created_at")
 
 
 class ProductLikeSerializer(serializers.ModelSerializer):

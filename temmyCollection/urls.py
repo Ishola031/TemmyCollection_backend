@@ -8,6 +8,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/admin/v2/', include('admin_panel.urls')),
     path("api/notifications/", include("notifications.urls")),
+    path("api/pages/", include("page_routes.urls")),
     path("api/n/",include("newsletter.urls"),),
     path('api/p/', include('product.urls')),
     path('api/o/', include('order.urls')),

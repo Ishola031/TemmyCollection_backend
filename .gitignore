@@ -32,6 +32,7 @@ db.sqlite3.backup
 private_key.perm
 public_key.perm
 
+note.txt
 
 
 # Private keys and certificates

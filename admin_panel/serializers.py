@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from Account.models import Account, CustomerActivity, PendingSignup
 from order.models import ShippingAddress, Order, OrderItem, ShippingAddress, ReviewRating, Coupon
-from product.models import Category, Color,Size,Brand,Variation, Product, ProductImage, ProductGallery, ProductReview, Category
+from product.models import Category, Color,Size,Brand,Variation, Product, ProductImage, ProductGallery, ProductReview, Category, Collection, Tag, ProductCollection, CategoryAttribute,AttributeOption
 from django.utils import timezone
 from django.utils.text import slugify
 from django.db import transaction
@@ -607,7 +607,7 @@ class AdminCouponSerializer(serializers.ModelSerializer):
         model = Coupon
         fields = (
             "id", "code", "discount_type", "discount_value", "discount_display", "minimum_order_amount", "maximum_discount", "usage_limit", "used_count", "usage_display",
-            "start_date", "ex _date", "is_active", "status", "created_at", "updated_at",
+            "start_date", "expiry_date", "is_active", "status", "created_at", "updated_at",
         )
 
         read_only_fields = (
@@ -835,6 +835,324 @@ class StoreSettingsSerializer(serializers.ModelSerializer):
         if len(value) > 5000:
             raise serializers.ValidationError("Maintenance message cannot exceed 5000 characters.")
         return value
+
+
+class CollectionProductSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Product
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "price",
+            "image",
+            "stock",
+            "is_available",
+        ]
+        read_only_fields = fields
+
+
+class AdminCollectionSerializer(serializers.ModelSerializer):
+    category_name = serializers.CharField(
+        source="category.name",
+        read_only=True,
+        default=None,
+    )
+
+    product_ids = serializers.PrimaryKeyRelatedField(
+        source="product",
+        queryset=Product.objects.all(),
+        many=True,
+        required=False,
+    )
+
+    products = CollectionProductSerializer(
+        source="product",
+        many=True,
+        read_only=True,
+    )
+
+    product_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Collection
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "category",
+            "category_name",
+            "product_ids",
+            "products",
+            "product_count",
+            "created_at",
+            "modified_date",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "modified_date",
+            "product_count",
+        ]
+        extra_kwargs = {
+            "name": {
+                "required": True,
+                "max_length": 50,
+            },
+            "slug": {
+                "required": False,
+                "allow_blank": True,
+            },
+            "category": {
+                "required": False,
+                "allow_null": True,
+            },
+        }
+
+    def get_product_count(self, obj):
+        annotated_count = getattr(obj, "product_count", None)
+
+        if annotated_count is not None:
+            return annotated_count
+
+        return obj.product.count()
+
+    def validate_name(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Collection name cannot be empty."
+            )
+
+        return value
+
+    def validate(self, attrs):
+        name = attrs.get(
+            "name",
+            getattr(self.instance, "name", ""),
+        )
+
+        slug = attrs.get("slug")
+
+        if slug is None or not slug.strip():
+            slug = slugify(name)
+        else:
+            slug = slugify(slug.strip())
+
+        if not slug:
+            raise serializers.ValidationError({
+                "slug": "A valid slug could not be generated."
+            })
+
+        queryset = Collection.objects.filter(slug=slug)
+
+        if self.instance:
+            queryset = queryset.exclude(pk=self.instance.pk)
+
+        if queryset.exists():
+            raise serializers.ValidationError({
+                "slug": "A collection with this slug already exists."
+            })
+
+        attrs["slug"] = slug
+
+        return attrs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+class GeneratedSlugSerializer(serializers.ModelSerializer):
+    slug = serializers.SlugField(required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+
+        name = attrs.get("name", getattr(self.instance, "name", ""))
+        requested_slug = attrs.get(
+            "slug", getattr(self.instance, "slug", "")
+        )
+
+        if name or requested_slug:
+            base = slugify(requested_slug or name) or "item"
+            slug = base
+            queryset = self.Meta.model.objects.all()
+
+            if self.instance:
+                queryset = queryset.exclude(pk=self.instance.pk)
+
+            suffix = 2
+            while queryset.filter(slug=slug).exists():
+                slug = f"{base}-{suffix}"
+                suffix += 1
+
+            attrs["slug"] = slug
+
+        return attrs
+
+
+class AdminBrandSerializer(GeneratedSlugSerializer):
+    category_name = serializers.CharField(
+        source="category.name", read_only=True
+    )
+    category = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = Brand
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+class AdminColorSerializer(GeneratedSlugSerializer):
+    class Meta:
+        model = Color
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+class AdminSizeSerializer(GeneratedSlugSerializer):
+    class Meta:
+        model = Size
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+class AdminTagSerializer(GeneratedSlugSerializer):
+    class Meta:
+        model = Tag
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+class AdminCollectionSerializer(GeneratedSlugSerializer):
+    category_name = serializers.CharField(
+        source="category.name", read_only=True
+    )
+    category = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    product_ids = serializers.PrimaryKeyRelatedField(
+        source="product",
+        queryset=Product.objects.all(),
+        many=True,
+        required=False,
+        write_only=True,
+    )
+    products = serializers.SerializerMethodField()
+    product_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Collection
+        fields = (
+            "id",
+            "name",
+            "slug",
+            "category",
+            "category_name",
+            "product_ids",
+            "products",
+            "product_count",
+        )
+        read_only_fields = ("id", "products", "product_count")
+
+    def get_products(self, obj):
+        return list(
+            obj.product.values("id", "name", "slug")
+        )
+
+    def get_product_count(self, obj):
+        return obj.product.count()
+
+    def create(self, validated_data):
+        products = validated_data.pop("product", [])
+        collection = Collection.objects.create(**validated_data)
+
+        ProductCollection.objects.bulk_create(
+            [
+                ProductCollection(
+                    collection=collection,
+                    product=product,
+                )
+                for product in products
+            ],
+            ignore_conflicts=True,
+        )
+        return collection
+
+    def update(self, instance, validated_data):
+        products = validated_data.pop("product", None)
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        instance.save()
+
+        if products is not None:
+            ProductCollection.objects.filter(
+                collection=instance
+            ).delete()
+
+            ProductCollection.objects.bulk_create(
+                [
+                    ProductCollection(
+                        collection=instance,
+                        product=product,
+                    )
+                    for product in products
+                ],
+                ignore_conflicts=True,
+            )
+
+        return instance
+
+
+class AdminCategoryAttributeSerializer(serializers.ModelSerializer):
+    category_name = serializers.CharField(
+        source="category.name", read_only=True
+    )
+
+    class Meta:
+        model = CategoryAttribute
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+class AdminAttributeOptionSerializer(serializers.ModelSerializer):
+    attribute_name = serializers.CharField(
+        source="attribute.name", read_only=True
+    )
+
+    class Meta:
+        model = AttributeOption
+        fields = "__all__"
+        read_only_fields = ("id",)
+
+
+
 
 
 

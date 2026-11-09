@@ -16,7 +16,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Account
-        fields = ( 'email', 'code', 'username', 'first_name', 'last_name','phone_number','date_joined')
+        fields = ( 'id','email', 'code', 'username', 'first_name', 'last_name','phone_number','date_joined')
         extra_kwargs = {
             'password': {'write_only': True, 'style': {'input_type': 'password'}},
             'username': {'required': False},
@@ -25,6 +25,7 @@ class UserSerializer(serializers.ModelSerializer):
             'last_name': {'read_only': True},
             'phone_number': {'read_only': True},
             'date_joined': {'read_only': True},
+            'id': {'read_only': True},
         }
 
     def create(self, validated_data):
@@ -54,7 +55,7 @@ class UserSerializer(serializers.ModelSerializer):
 class UserInfoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Account
-        fields =('id','username', 'first_name', 'last_name')
-
+        fields =('id','username', 'first_name', 'last_name', 'phone_number')
+        write_only_fields = ('id', 'username')
 
 

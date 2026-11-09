@@ -3,6 +3,7 @@ import logging
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
+from celery import shared_task
 from .models import Notification
 
 
@@ -67,7 +68,7 @@ def notify_admins_once(event_key,category,title,message,link="",):
     return created_count
 
 
-def _deliver_customer_notification(user_id,notification_id,subject,email_message,order_id=None,):
+def _deliver_customer_notification(user_id,notification_id,subject,email_message,order_id=None):
     """Deliver push and email after the notification is committed."""
     User = get_user_model()
 

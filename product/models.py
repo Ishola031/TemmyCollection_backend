@@ -327,3 +327,29 @@ class ProductKeyword(models.Model):
     def __str__(self):
         return self.keyword
 
+
+
+
+class Promotion(models.Model):
+    class Type(models.TextChoices):
+        FLASH_SALE = "flash_sale", "Flash Sale"
+        SPONSORED = "sponsored", "Sponsored Products"
+        LIMITED_STOCK = "limited_stock", "Limited Stock Deals"
+
+    name = models.CharField(max_length=120)
+    type = models.CharField(max_length=30, choices=Type.choices)
+    products = models.ManyToManyField("Product", through="PromotionProduct")
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+
+
+class PromotionProduct(models.Model):
+    promotion = models.ForeignKey(Promotion, on_delete=models.CASCADE)
+    product = models.ForeignKey("Product", on_delete=models.CASCADE)
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    stock_limit = models.PositiveIntegerField(null=True, blank=True)
+    position = models.PositiveIntegerField(default=0)
+
+
+

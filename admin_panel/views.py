@@ -19,7 +19,7 @@ from django.db import transaction, models
 from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
-from product.models import Variation, Category, Brand,Color,Size, ProductReview
+from product.models import Variation, Category, Brand,Color,Size, ProductReview, Collection, ProductCollection, Tag, CategoryAttribute, AttributeOption
 from Account.models import Account
 from order.models import Order, ShippingAddress, Product, OrderItem, OrderStatusHistory, Shipment,ShipmentTracking, PickupStation, Coupon, Payment, ReviewRating
 from order.serializers import ShippingAddressSerializer, OrderSerializer, OrderItemSerializer, ShipmentTrackingSerializer,ShipmentSerializer,OrderStatusHistorySerializer
@@ -33,7 +33,7 @@ from django.shortcuts import get_object_or_404
 from newsletter.tasks import send_newsletter_campaign
 import logging
 from .models import StoreSettings
-from .serializers import StoreSettingsSerializer
+from .serializers import StoreSettingsSerializer, AdminCollectionSerializer, AdminTagSerializer, AdminCategoryAttributeSerializer, AdminAttributeOptionSerializer
 
 ADMIN_SESSION_TIMEOUT = 30 * 60
 logger = logging.getLogger(__name__)
@@ -3113,6 +3113,190 @@ class AdminStoreSettingsView(APIView):
 
 
 
+class AdminCollectionBaseView(APIView):
+    authentication_classes = [AdminCookieJWTAuthentication]
+    permission_classes = [IsAuthenticated, IsTemmyAdmin]
+
+    def get_queryset(self):
+        return (
+            Collection.objects
+            .select_related("category")
+            .prefetch_related("product")
+            .annotate(
+                product_count=Count("product", distinct=True)
+            )
+        )
+
+
+class AdminCollectionListCreateView(AdminCollectionBaseView):
+
+    def get(self, request):
+        queryset = self.get_queryset()
+
+        search = request.query_params.get("search", "").strip()
+        category_id = request.query_params.get("category")
+
+        if search:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(slug__icontains=search)
+            )
+
+        if category_id:
+            queryset = queryset.filter(category_id=category_id)
+
+        queryset = queryset.order_by("-created_at")
+
+        serializer = AdminCollectionSerializer(
+            queryset,
+            many=True,
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request):
+        serializer = AdminCollectionSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdminCollectionDetailView(AdminCollectionBaseView):
+
+    def get_object(self, pk):
+        return get_object_or_404(
+            self.get_queryset(),
+            pk=pk,
+        )
+
+    def get(self, request, pk):
+        collection = self.get_object(pk)
+
+        serializer = AdminCollectionSerializer(collection)
+
+        return Response(serializer.data)
+
+    def put(self, request, pk):
+        collection = self.get_object(pk)
+
+        serializer = AdminCollectionSerializer(
+            collection,
+            data=request.data,
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+
+        return Response(serializer.data)
+
+    def patch(self, request, pk):
+        collection = self.get_object(pk)
+
+        serializer = AdminCollectionSerializer(
+            collection,
+            data=request.data,
+            partial=True,
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+
+        return Response(serializer.data)
+
+    def delete(self, request, pk):
+        collection = self.get_object(pk)
+
+        collection.delete()
+
+        return Response(
+            {"message": "Collection deleted successfully."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminCollectionProductsView(AdminCollectionBaseView):
+
+    def post(self, request, pk):
+        collection = self.get_object(pk)
+
+        product_ids = request.data.get("product_ids")
+
+        if not isinstance(product_ids, list):
+            return Response(
+                {"product_ids": "Provide a list of product IDs."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Validate every ID before changing the collection.
+        from .models import Product
+
+        products = list(
+            Product.objects.filter(id__in=product_ids)
+        )
+
+        found_ids = {product.id for product in products}
+        missing_ids = set(product_ids) - found_ids
+
+        if missing_ids:
+            return Response(
+                {
+                    "product_ids": (
+                        "Some product IDs do not exist."
+                    ),
+                    "invalid_ids": sorted(missing_ids),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Add products without removing existing assignments.
+        for product in products:
+            ProductCollection.objects.get_or_create(
+                collection=collection,
+                product=product,
+            )
+
+        collection.refresh_from_db()
+
+        return Response(
+            AdminCollectionSerializer(
+                self.get_object(pk)
+            ).data,
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, pk):
+        collection = self.get_object(pk)
+
+        product_id = request.data.get("product_id")
+
+        if product_id is None:
+            return Response(
+                {"product_id": "This field is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        deleted_count, _ = ProductCollection.objects.filter(
+            collection=collection,
+            product_id=product_id,
+        ).delete()
+
+        if not deleted_count:
+            return Response(
+                {"detail": "Product is not assigned to this collection."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(
+            {"message": "Product removed from collection."},
+            status=status.HTTP_200_OK,
+        )
 
 
 
@@ -3122,6 +3306,213 @@ class AdminStoreSettingsView(APIView):
 
 
 
+
+
+
+
+
+
+
+
+
+class CatalogPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class AdminCatalogBaseView:
+    authentication_classes = [AdminCookieJWTAuthentication]
+    permission_classes = [IsAuthenticated, IsTemmyAdmin]
+    pagination_class = CatalogPagination
+
+    def apply_search(self, queryset, fields):
+        search = self.request.query_params.get("search", "").strip()
+
+        if search:
+            condition = Q()
+
+            for field in fields:
+                condition |= Q(**{f"{field}__icontains": search})
+
+            queryset = queryset.filter(condition)
+
+        return queryset
+
+    def filter_by_id(self, queryset, parameter, field):
+        value = self.request.query_params.get(parameter)
+
+        if value:
+            if not value.isdigit():
+                raise ValidationError({
+                    parameter: "Provide a valid numeric ID."
+                })
+
+            queryset = queryset.filter(**{field: value})
+
+        return queryset
+
+
+class CollectionListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminCollectionSerializer
+
+    def get_queryset(self):
+        queryset = Collection.objects.select_related(
+            "category"
+        ).prefetch_related("product").order_by("name")
+
+        queryset = self.apply_search(
+            queryset, ["name", "slug", "category__name"]
+        )
+
+        return self.filter_by_id(queryset, "category", "category_id")
+
+
+class CollectionDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = Collection.objects.select_related(
+        "category"
+    ).prefetch_related("product")
+    serializer_class = AdminCollectionSerializer
+
+
+class BrandListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminBrandSerializer
+
+    def get_queryset(self):
+        queryset = Brand.objects.select_related(
+            "category"
+        ).order_by("name")
+
+        queryset = self.apply_search(
+            queryset, ["name", "slug", "category__name"]
+        )
+
+        return self.filter_by_id(queryset, "category", "category_id")
+
+
+class BrandDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = Brand.objects.select_related("category")
+    serializer_class = AdminBrandSerializer
+
+
+class ColorListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminColorSerializer
+
+    def get_queryset(self):
+        return self.apply_search(
+            Color.objects.order_by("name"),
+            ["name", "slug", "hexcode"],
+        )
+
+
+class ColorDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = Color.objects.all()
+    serializer_class = AdminColorSerializer
+
+
+class SizeListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminSizeSerializer
+
+    def get_queryset(self):
+        return self.apply_search(
+            Size.objects.order_by("name"), ["name", "slug"]
+        )
+
+
+class SizeDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = Size.objects.all()
+    serializer_class = AdminSizeSerializer
+
+
+class TagListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminTagSerializer
+
+    def get_queryset(self):
+        return self.apply_search(
+            Tag.objects.order_by("name"), ["name", "slug"]
+        )
+
+
+class TagDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = Tag.objects.all()
+    serializer_class = AdminTagSerializer
+
+
+class CategoryAttributeListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminCategoryAttributeSerializer
+
+    def get_queryset(self):
+        queryset = CategoryAttribute.objects.select_related(
+            "category"
+        ).prefetch_related("options").order_by(
+            "category__name", "name"
+        )
+
+        queryset = self.apply_search(
+            queryset, ["name", "category__name"]
+        )
+
+        return self.filter_by_id(queryset, "category", "category_id")
+
+
+class CategoryAttributeDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = CategoryAttribute.objects.select_related(
+        "category"
+    ).prefetch_related("options")
+    serializer_class = AdminCategoryAttributeSerializer
+
+
+class AttributeOptionListCreateView(
+    AdminCatalogBaseView, generics.ListCreateAPIView
+):
+    serializer_class = AdminAttributeOptionSerializer
+
+    def get_queryset(self):
+        queryset = AttributeOption.objects.select_related(
+            "attribute", "attribute__category"
+        ).order_by("attribute__name", "value")
+
+        queryset = self.apply_search(
+            queryset,
+            ["value", "attribute__name", "attribute__category__name"],
+        )
+
+        return self.filter_by_id(
+            queryset, "attribute", "attribute_id"
+        )
+
+
+class AttributeOptionDetailView(
+    AdminCatalogBaseView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = AttributeOption.objects.select_related(
+        "attribute", "attribute__category"
+    )
+    serializer_class = AdminAttributeOptionSerializer
 
 
 
