@@ -39,3 +39,20 @@ note.txt
 private_key.pem
 *.pem
 *.perm
+
+
+
+# Virtual environments
+venv/
+.venv/
+
+# Celery Beat runtime files
+celerybeat-schedule
+celerybeat-schedule-shm
+celerybeat-schedule-wal
+
+# Python cache
+*.py[cod]
+
+
+

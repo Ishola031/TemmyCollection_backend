@@ -21,15 +21,17 @@ import cloudinary.api
 SECRET_KEY = env('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = env.bool('DEBUG', default=False)
 
 # ALLOWED_HOSTS = []
-ALLOWED_HOSTS = [
-    # "http://localhost:3000/"
-    "localhost",
-    "127.0.0.1",
-    "purist-widow-plant.ngrok-free.dev",
-]
+ALLOWED_HOSTS = env.list(
+    "ALLOWED_HOSTS",
+    default=[
+        "localhost",
+        "127.0.0.1",
+        "purist-widow-plant.ngrok-free.dev",
+    ],
+)
 
 # ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
@@ -123,7 +125,7 @@ WSGI_APPLICATION = 'temmyCollection.wsgi.application'
 
 
 USE_RENDER_DB_LOCALLY = env.bool('USE_RENDER_DB_LOCALLY', default=False)
-if ENVIRONMENT == 'development' and not USE_RENDER_DB_LOCALLY :
+if ENVIRONMENT == 'development' and not USE_RENDER_DB_LOCALLY:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -132,42 +134,12 @@ if ENVIRONMENT == 'development' and not USE_RENDER_DB_LOCALLY :
     }
 else:
     DATABASES = {
-        'default': dj_database_url.parse(os.getenv('DATABASE_URL'))
+        'default': dj_database_url.parse(
+            env('DATABASE_URL'),
+            conn_max_age=600,
+            ssl_require=True,
+        )
     }
-
-# DATABASES = {
-#     'default': {
-#         'ENGINE': 'django.db.backends.postgresql',
-#         'NAME': 'postgres',
-#         'USER': 'postgres',
-#         'PASSWORD': env('SUPABASE_DB_PASSWORD', default=''),
-#         'HOST': 'db.ymkkxeaqopcgpvigqtlt.supabase.co',
-#         'PORT': '5432',
-#         'OPTIONS': {
-#             'sslmode': 'require',  # <--- This is crucial for Supabase
-#         },
-#     }
-# }
-
-
-
-
-# DATABASES = {
-#     "default": dj_database_url.parse(
-#         env("DATABASE_URL"),
-#         conn_max_age=600,
-#         ssl_require=True,
-#     ),
-#     "sqlite_old": {
-#         "ENGINE": "django.db.backends.sqlite3",
-#         "NAME": BASE_DIR / "db.sqlite3",
-#     },
-# }
-
-
-
-
-
 
 
 # Password validation
@@ -336,11 +308,15 @@ VAPID_ADMIN_EMAIL = os.environ.get(
 )
 
 
-# REST_FRAMEWORK = {
-#     # Keep your existing DRF settings...
-#     "DEFAULT_FILTER_BACKENDS": [
-#         "django_filters.rest_framework.DjangoFilterBackend",
-#         "rest_framework.filters.SearchFilter",
-#         "rest_framework.filters.OrderingFilter",
-#     ],
-# }
+# Production security settings
+if not DEBUG:
+    SECURE_SSL_REDIRECT = True
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+
+    # Enable HSTS after confirming HTTPS works in production.
+    SECURE_HSTS_SECONDS = 0
+
+
